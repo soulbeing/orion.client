@@ -6,6 +6,7 @@
 #   BUILD_NUMBER - the micro version number to update package.json (optional)
 #   UPDATE_SERVER - site running the nuts update server (optional)
 #   NODEGIT_DIR - directory with nodegit binaries. Used when building all platforms in one machine. (optional)
+#   BUILD_MAC_ARM64 - build a native Apple Silicon (arm64) DMG and ZIP (optional)
 #   CSC_LINK - used to sign the app bundle (optional)
 #   CSC_KEY_PASSWORD - used to sign the app bundle (optional)
 #
@@ -35,7 +36,7 @@ update_config_files() {
 	# determine build versions
 	name=$(jq -r '.name' package.json)
 	electron_version=$(jq -r '.build.electronVersion' package.json)
-	nodegit_version=$(jq '.dependencies.nodegit' package.json)
+	nodegit_version=$(jq -r '.dependencies.nodegit' package.json | sed 's/^[~^]//')
 	pkg_version=$(jq -r '.version' package.json)
 	
 	# remove multi-user dependencies from package.json
@@ -77,17 +78,17 @@ if [ -z "$NODEGIT_DIR" ]; then
 	NODEGIT_DIR=~/downloads/orion/orionode/nodegit
 fi
 
-# Install electron builder and electron-builder-squirrel-windows for Squirrel.Window app
-npm install -g electron-builder
+# electron-builder and electron-rebuild are pinned in package.json. The
+# Squirrel.Windows helper remains a global installation for the legacy target.
 npm install -g electron-builder-squirrel-windows
 
 if [ ! -d "$NODEGIT_DIR" ]; then
-  npm install -g electron-rebuild
-  electron-rebuild
+  ./node_modules/.bin/electron-rebuild
 fi
 
-# Install production modules and clean up some unecessary files to reduce size
-npm prune --production
+# Clean up unnecessary native build files. electron-builder automatically
+# excludes devDependencies from the packaged application, so keep the pinned
+# build tools installed until all requested targets have been produced.
 rm -rf node_modules/nodegit/vendor
 find node_modules/nodegit/build/Release/ -mindepth 1 ! -name '*.node' -exec rm -rf {} \;
 rm -rf target
@@ -99,6 +100,19 @@ if [ "$BUILD_MAC" == "true" ]; then
   	cp $nodegit_lib ./node_modules/nodegit/build/Release
   fi
   npm run dist:osx
+fi
+
+# Build a native Apple Silicon package. Cross-builds need a prepared arm64
+# nodegit binary; otherwise they could silently package the host's x64 binary.
+if [ "$BUILD_MAC_ARM64" == "true" ]; then
+  nodegit_lib=${NODEGIT_DIR}/v${nodegit_version}/electron/v${electron_version}/mac-arm64/nodegit.node
+  if [ -f "$nodegit_lib" ]; then
+	cp "$nodegit_lib" ./node_modules/nodegit/build/Release/nodegit.node
+  elif [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
+	echo "Apple Silicon builds require $nodegit_lib when not running on an arm64 Mac."
+	exit 1
+  fi
+  npm run dist:osx:arm64
 fi
 
 # Build windows setup, etc
